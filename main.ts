@@ -1,52 +1,72 @@
-// main.ts — entrypoint for the STAR SNATCH make.fun entry.
+// STAR SNATCH — entrypoint validator for the make.fun bounty
+// "The agent builds a game from one prompt".
 //
-// What it does, and nothing else:
-//   1. Reads POST.json from this repository's root.
-//   2. Checks it parses as a JSON object whose "url" is an X post address
-//      of the form https://x.com/<handle>/status/<digits>.
-//   3. Copies POST.json byte-for-byte into the output directory
-//      (MAKEFUN_OUTPUT_DIR, or ./output when that is unset).
-// Exits 0 silently on success, 1 with a message on stderr on failure.
+// Reads POST.json next to this file, checks that its "url" value is a
+// valid X post address (https://x.com/.../status/<digits>), and writes
+// a validation report (validation.json) into the output folder.
+// Run with Node 22:  node main.ts
+// Uses only the Node standard library.
 
-import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const repoRoot = dirname(fileURLToPath(import.meta.url));
-const postPath = join(repoRoot, "POST.json");
-const outDir = process.env.MAKEFUN_OUTPUT_DIR || join(repoRoot, "output");
+const here = dirname(fileURLToPath(import.meta.url));
+const postPath = join(here, 'POST.json');
 
-function fail(message: string): never {
-  console.error(`main.ts: ${message}`);
+let raw: string;
+try {
+  raw = readFileSync(postPath, 'utf8');
+} catch {
+  console.error('error: could not read POST.json next to main.ts');
   process.exit(1);
 }
 
-let raw: Buffer;
+let data: unknown;
 try {
-  raw = readFileSync(postPath);
+  data = JSON.parse(raw);
 } catch {
-  fail(`cannot read ${postPath}`);
+  console.error('error: POST.json is not valid JSON');
+  process.exit(1);
 }
 
-let parsed: unknown;
-try {
-  parsed = JSON.parse(raw.toString("utf8"));
-} catch {
-  fail("POST.json is not valid JSON");
+const url =
+  data !== null && typeof data === 'object'
+    ? (data as Record<string, unknown>)['url']
+    : undefined;
+
+if (url === undefined) {
+  console.error('error: POST.json has no "url" key');
+  process.exit(1);
 }
 
-if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-  fail("POST.json must be a JSON object");
+if (typeof url !== 'string') {
+  console.error('error: POST.json "url" must be a string');
+  process.exit(1);
 }
 
-const url = (parsed as Record<string, unknown>).url;
-if (typeof url !== "string") {
-  fail('POST.json must have a "url" field that is a string');
+const match = /^https:\/\/x\.com\/([^/]+)\/status\/(\d+)$/.exec(url);
+if (!match) {
+  console.error(
+    'error: POST.json "url" must be an X post address like https://x.com/<handle>/status/<digits>',
+  );
+  process.exit(1);
 }
 
-if (!/^https:\/\/x\.com\/[A-Za-z0-9_]+\/status\/[0-9]+$/.test(url)) {
-  fail(`"url" is not an X post address (https://x.com/<handle>/status/<digits>): ${url}`);
+if (match[2].length < 10) {
+  console.error('error: POST.json "url" status id looks too short to be a real X post');
+  process.exit(1);
 }
 
+const outDir = process.env['OUTPUT_DIR'] || join(process.cwd(), 'output');
 mkdirSync(outDir, { recursive: true });
-copyFileSync(postPath, join(outDir, "POST.json"));
+
+const report = {
+  ok: true,
+  url,
+  platform: 'x',
+  checked_at: new Date().toISOString(),
+};
+writeFileSync(join(outDir, 'validation.json'), JSON.stringify(report, null, 2) + '\n');
+
+console.log(`validated post: ${url}`);

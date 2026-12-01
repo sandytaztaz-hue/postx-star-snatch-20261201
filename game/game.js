@@ -1,366 +1,585 @@
-// STAR SNATCH — a tiny browser game.
-// One little rocket, falling stars to catch, asteroids to dodge.
-// Plain canvas, no libraries. Move with the mouse or the arrow keys.
-// Add ?auto=1 to the URL and the rocket flies itself (demo mode).
+// STAR SNATCH — a tiny browser game built from one prompt:
+// "Build a tiny browser game where a little rocket catches falling
+//  stars and dodges asteroids."
+//
+// No libraries, no network, no outside images. Every shape is drawn
+// with canvas paths. Move with the mouse or the arrow keys. Catch a
+// star for 10 points, dodge the asteroids, 3 lives. A new level
+// every 10 stars caught makes everything fall a little faster.
+// Add ?auto=1 to the page address and the rocket flies itself.
 
-(() => {
+(function () {
   'use strict';
 
-  const W = 960, H = 540;                 // logical playfield
-  const canvas = document.getElementById('game');
-  const ctx = canvas.getContext('2d');
-  const AUTO = new URLSearchParams(location.search).has('auto');
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
 
-  let scale = 1, offX = 0, offY = 0;
+  var W = 0;
+  var H = 0;
+
   function resize() {
-    canvas.width = innerWidth;
-    canvas.height = innerHeight;
-    scale = Math.min(canvas.width / W, canvas.height / H);
-    offX = (canvas.width - W * scale) / 2;
-    offY = (canvas.height - H * scale) / 2;
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = W;
+    canvas.height = H;
   }
-  addEventListener('resize', resize);
+  window.addEventListener('resize', resize);
   resize();
 
-  // ---- background stars (two slow parallax layers) ----
-  const bgStars = [];
-  for (let i = 0; i < 130; i++) {
-    bgStars.push({
-      x: Math.random() * W, y: Math.random() * H,
-      r: Math.random() * 1.6 + 0.4,
-      tw: Math.random() * Math.PI * 2,
-      sp: 6 + Math.random() * 14,
-    });
+  // ---- background starfield (static positions, gentle twinkle) ----
+  var bgStars = [];
+  function buildStarfield() {
+    bgStars = [];
+    var count = Math.floor((W * H) / 9000);
+    for (var i = 0; i < count; i++) {
+      bgStars.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: 0.6 + Math.random() * 1.6,
+        phase: Math.random() * Math.PI * 2,
+        speed: 0.4 + Math.random() * 1.2
+      });
+    }
+  }
+  buildStarfield();
+  window.addEventListener('resize', buildStarfield);
+
+  // ---- game state ----
+  var state = 'title'; // 'title' | 'playing' | 'over'
+  var score = 0;
+  var starsCaught = 0;
+  var lives = 3;
+  var level = 1;
+  var auto = new URLSearchParams(window.location.search).get('auto') === '1';
+
+  var rocket = {
+    x: 0,
+    y: 0,
+    w: 46,
+    h: 78,
+    speed: 520,
+    invulnerableUntil: 0,
+    flame: 0
+  };
+  rocket.x = W / 2;
+  rocket.y = H - 130;
+
+  var stars = [];
+  var rocks = [];
+  var sparkles = [];
+  var starTimer = 0;
+  var rockTimer = 0;
+  var keys = {};
+  var mouseX = null;
+  var lastTime = 0;
+
+  // ---- helpers ----
+  function rand(min, max) {
+    return min + Math.random() * (max - min);
   }
 
-  const rocket = { x: W / 2, y: H - 70, w: 46, h: 64, tx: W / 2, tilt: 0 };
-  let stars = [], rocks = [], sparks = [];
-  let score = 0, lives = 3, best = 0;
-  let state = 'title';                     // title | play | over
-  let spawnT = 0, rockT = 0, elapsed = 0;
-  let shake = 0, hurtT = 0, flash = 0, flame = 0;
+  function starPoints() {
+    return 10;
+  }
 
-  function reset() {
-    stars = []; rocks = []; sparks = [];
-    score = 0; lives = 3; elapsed = 0;
-    spawnT = 0; rockT = 0; shake = 0; hurtT = 0; flash = 0;
-    rocket.x = W / 2; rocket.tx = W / 2;
-    state = 'play';
+  function fallSpeed(base) {
+    return base * (1 + (level - 1) * 0.16);
   }
 
   function spawnStar() {
     stars.push({
-      x: 30 + Math.random() * (W - 60),
-      y: -24, vy: 90 + Math.random() * 70 + Math.min(90, elapsed * 2.2),
-      r: 13 + Math.random() * 5, rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 2,
+      x: rand(30, W - 30),
+      y: -30,
+      r: rand(15, 21),
+      vy: fallSpeed(rand(95, 150)),
+      rot: rand(0, Math.PI * 2),
+      spin: rand(-0.8, 0.8)
     });
   }
+
+  function makeRockShape() {
+    var pts = [];
+    var n = 8;
+    for (var i = 0; i < n; i++) {
+      var a = (i / n) * Math.PI * 2;
+      pts.push({ a: a, d: rand(0.72, 1.0) });
+    }
+    return pts;
+  }
+
   function spawnRock() {
-    const s = 20 + Math.random() * 22;
+    var r = rand(24, 42);
     rocks.push({
-      x: 40 + Math.random() * (W - 80),
-      y: -s, vy: 130 + Math.random() * 90 + Math.min(110, elapsed * 3),
-      r: s, rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 3,
-      pts: Array.from({ length: 9 }, (_, i) => {
-        const a = (i / 9) * Math.PI * 2;
-        return [Math.cos(a) * (0.78 + Math.random() * 0.3), Math.sin(a) * (0.78 + Math.random() * 0.3)];
-      }),
+      x: rand(r + 10, W - r - 10),
+      y: -r - 20,
+      r: r,
+      vy: fallSpeed(rand(110, 175)),
+      rot: rand(0, Math.PI * 2),
+      spin: rand(-1.1, 1.1),
+      shape: makeRockShape(),
+      craters: [
+        { dx: rand(-0.35, 0.35), dy: rand(-0.35, 0.35), cr: rand(0.16, 0.26) },
+        { dx: rand(-0.35, 0.35), dy: rand(-0.35, 0.35), cr: rand(0.13, 0.22) },
+        { dx: rand(-0.35, 0.35), dy: rand(-0.35, 0.35), cr: rand(0.1, 0.18) }
+      ]
     });
   }
 
-  function burst(x, y, color, n) {
-    for (let i = 0; i < n; i++) {
-      const a = Math.random() * Math.PI * 2, sp = 60 + Math.random() * 160;
-      sparks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 40, life: 0.5 + Math.random() * 0.4, color });
-    }
+  function resetGame() {
+    score = 0;
+    starsCaught = 0;
+    lives = 3;
+    level = 1;
+    stars = [];
+    rocks = [];
+    sparkles = [];
+    starTimer = 0;
+    rockTimer = 0;
+    rocket.x = W / 2;
+    rocket.y = H - 130;
+    rocket.invulnerableUntil = 0;
+    state = 'playing';
   }
 
-  function hit(a, b) {
-    const dx = a.x - b.x, dy = a.y - b.y;
-    return dx * dx + dy * dy < (a.r + b.r) * (a.r + b.r) * 0.72;
-  }
-
-  // ---- input ----
-  addEventListener('mousemove', e => {
-    rocket.tx = (e.clientX - offX) / scale;
-  });
-  addEventListener('touchmove', e => {
-    rocket.tx = (e.touches[0].clientX - offX) / scale;
-    e.preventDefault();
-  }, { passive: false });
-  const keys = {};
-  addEventListener('keydown', e => {
-    keys[e.key] = true;
-    if (e.key === ' ' || e.key === 'Enter') {
-      if (state !== 'play') reset();
-      e.preventDefault();
-    }
-    if (e.key === 'r' || e.key === 'R') reset();
-  });
-  addEventListener('keyup', e => { keys[e.key] = false; });
-  addEventListener('mousedown', () => { if (state !== 'play') reset(); });
-
-  // ---- demo autopilot: chase the nearest star, sidestep rocks ----
-  function autopilot(dt) {
-    let target = null, bestD = 1e9;
-    for (const s of stars) {
-      const d = (rocket.y - s.y) + Math.abs(s.x - rocket.x) * 0.6;
-      if (s.y > rocket.y - 260 && d < bestD) { bestD = d; target = s; }
-    }
-    let tx = target ? target.x : W / 2;
-    for (const r of rocks) {
-      if (r.y > rocket.y - 200 && r.y < rocket.y + 40 && Math.abs(r.x - tx) < r.r + 55) {
-        tx = r.x < tx ? tx + 130 : tx - 130;
-      }
-    }
-    rocket.tx = Math.max(30, Math.min(W - 30, tx));
-  }
-
-  // ---- update ----
-  function update(dt) {
-    flame += dt * 30;
-    for (const s of bgStars) {
-      s.y += s.sp * dt;
-      s.tw += dt * 3;
-      if (s.y > H + 2) { s.y = -2; s.x = Math.random() * W; }
-    }
-    if (state !== 'play') return;
-    elapsed += dt;
-    if (hurtT > 0) hurtT -= dt;
-    if (flash > 0) flash -= dt;
-    if (shake > 0) shake -= dt * 2;
-
-    if (AUTO) autopilot(dt);
-    if (keys.ArrowLeft || keys.a) rocket.tx -= 520 * dt;
-    if (keys.ArrowRight || keys.d) rocket.tx += 520 * dt;
-    rocket.tx = Math.max(30, Math.min(W - 30, rocket.tx));
-    const dx = rocket.tx - rocket.x;
-    rocket.x += dx * Math.min(1, dt * 14);
-    rocket.tilt = Math.max(-0.3, Math.min(0.3, dx * 0.0016));
-
-    spawnT -= dt;
-    if (spawnT <= 0) { spawnStar(); spawnT = 0.55 - Math.min(0.28, elapsed * 0.006); }
-    rockT -= dt;
-    if (rockT <= 0) { spawnRock(); rockT = 1.5 - Math.min(0.8, elapsed * 0.012); }
-
-    const body = { x: rocket.x, y: rocket.y, r: 24 };
-    for (let i = stars.length - 1; i >= 0; i--) {
-      const s = stars[i];
-      s.y += s.vy * dt; s.rot += s.vr * dt;
-      if (s.y > H + 30) { stars.splice(i, 1); continue; }
-      if (hit(s, body)) {
-        score += 10;
-        burst(s.x, s.y, '#ffd94a', 14);
-        stars.splice(i, 1);
-      }
-    }
-    for (let i = rocks.length - 1; i >= 0; i--) {
-      const r = rocks[i];
-      r.y += r.vy * dt; r.rot += r.vr * dt;
-      if (r.y > H + 60) { rocks.splice(i, 1); continue; }
-      if (hurtT <= 0 && hit(r, body)) {
-        lives -= 1;
-        hurtT = 1.6; flash = 0.35; shake = 0.6;
-        burst(rocket.x, rocket.y, '#ff5a4e', 26);
-        rocks.splice(i, 1);
-        if (lives <= 0) {
-          state = 'over';
-          best = Math.max(best, score);
-          burst(rocket.x, rocket.y, '#ffb347', 40);
-        }
-      }
-    }
-    for (let i = sparks.length - 1; i >= 0; i--) {
-      const p = sparks[i];
-      p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt; p.life -= dt;
-      if (p.life <= 0) sparks.splice(i, 1);
-    }
+  function levelUp() {
+    level = Math.floor(starsCaught / 10) + 1;
   }
 
   // ---- drawing ----
+  function drawBackground(now) {
+    var grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#0b1026');
+    grad.addColorStop(0.55, '#141b3d');
+    grad.addColorStop(1, '#2a2350');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    for (var i = 0; i < bgStars.length; i++) {
+      var s = bgStars[i];
+      var tw = 0.45 + 0.55 * Math.abs(Math.sin(now / 1000 * s.speed + s.phase));
+      ctx.globalAlpha = tw;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
   function drawStarShape(x, y, r, rot) {
     ctx.beginPath();
-    for (let i = 0; i < 10; i++) {
-      const rr = i % 2 === 0 ? r : r * 0.45;
-      const a = rot + (i / 10) * Math.PI * 2 - Math.PI / 2;
-      const px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
-      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    for (var i = 0; i < 10; i++) {
+      var ang = rot + (i * Math.PI) / 5 - Math.PI / 2;
+      var rad = (i % 2 === 0) ? r : r * 0.45;
+      var px = x + Math.cos(ang) * rad;
+      var py = y + Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
     }
     ctx.closePath();
   }
 
-  function drawRocket() {
+  function drawFallingStar(s) {
     ctx.save();
-    ctx.translate(rocket.x, rocket.y);
-    ctx.rotate(rocket.tilt);
-    if (hurtT > 0 && Math.floor(hurtT * 12) % 2 === 0) ctx.globalAlpha = 0.35;
-    // flame
-    const fl = 16 + Math.sin(flame) * 6 + Math.random() * 4;
-    ctx.fillStyle = '#ff9d2e';
-    ctx.beginPath();
-    ctx.moveTo(-9, 26); ctx.lineTo(0, 26 + fl); ctx.lineTo(9, 26); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#ffe066';
-    ctx.beginPath();
-    ctx.moveTo(-5, 26); ctx.lineTo(0, 26 + fl * 0.6); ctx.lineTo(5, 26); ctx.closePath(); ctx.fill();
-    // fins
-    ctx.fillStyle = '#ff5a4e';
-    ctx.beginPath(); ctx.moveTo(-14, 8); ctx.lineTo(-24, 28); ctx.lineTo(-12, 26); ctx.closePath(); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(14, 8); ctx.lineTo(24, 28); ctx.lineTo(12, 26); ctx.closePath(); ctx.fill();
-    // body
-    const g = ctx.createLinearGradient(-14, 0, 14, 0);
-    g.addColorStop(0, '#dfe8ff'); g.addColorStop(0.5, '#ffffff'); g.addColorStop(1, '#9fb4ff');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.moveTo(0, -32);
-    ctx.quadraticCurveTo(14, -14, 14, 4);
-    ctx.lineTo(14, 24); ctx.lineTo(-14, 24); ctx.lineTo(-14, 4);
-    ctx.quadraticCurveTo(-14, -14, 0, -32);
-    ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = '#5a6fd6'; ctx.lineWidth = 2; ctx.stroke();
-    // window
-    ctx.fillStyle = '#7dd7ff';
-    ctx.beginPath(); ctx.arc(0, -2, 8, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#3a4a8f'; ctx.lineWidth = 2.5; ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,.85)';
-    ctx.beginPath(); ctx.arc(-2.5, -4.5, 2.4, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowColor = '#ffd94a';
+    ctx.shadowBlur = 18;
+    drawStarShape(s.x, s.y, s.r, s.rot);
+    ctx.fillStyle = '#ffd94a';
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    drawStarShape(s.x, s.y, s.r * 0.55, s.rot);
+    ctx.fillStyle = '#fff3b0';
+    ctx.fill();
     ctx.restore();
   }
 
-  function draw() {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    const bg = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    bg.addColorStop(0, '#070b1d'); bg.addColorStop(0.6, '#101a3d'); bg.addColorStop(1, '#1c1445');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  function drawRock(rk) {
+    ctx.save();
+    ctx.translate(rk.x, rk.y);
+    ctx.rotate(rk.rot);
+    ctx.beginPath();
+    for (var i = 0; i < rk.shape.length; i++) {
+      var p = rk.shape[i];
+      var px = Math.cos(p.a) * p.d * rk.r;
+      var py = Math.sin(p.a) * p.d * rk.r;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#9aa0b5';
+    ctx.fill();
+    ctx.strokeStyle = '#6d7387';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#7c8296';
+    for (var j = 0; j < rk.craters.length; j++) {
+      var c = rk.craters[j];
+      ctx.beginPath();
+      ctx.arc(c.dx * rk.r, c.dy * rk.r, c.cr * rk.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
 
-    ctx.setTransform(scale, 0, 0, scale, offX, offY);
-    if (shake > 0) ctx.translate((Math.random() - 0.5) * shake * 22, (Math.random() - 0.5) * shake * 22);
+  function drawRocket(now) {
+    var x = rocket.x;
+    var y = rocket.y;
+    var w = rocket.w;
+    var h = rocket.h;
 
-    // background stars
-    for (const s of bgStars) {
-      ctx.globalAlpha = 0.35 + 0.35 * Math.sin(s.tw);
-      ctx.fillStyle = '#cfe0ff';
-      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+    // brief flash while invulnerable after a hit
+    if (now < rocket.invulnerableUntil && Math.floor(now / 120) % 2 === 0) {
+      ctx.globalAlpha = 0.35;
+    }
+
+    // flame (flickering orange-yellow)
+    var fl = 26 + Math.sin(now / 60) * 6 + Math.random() * 5;
+    ctx.beginPath();
+    ctx.moveTo(x - 9, y + h * 0.42);
+    ctx.lineTo(x + 9, y + h * 0.42);
+    ctx.lineTo(x, y + h * 0.42 + fl);
+    ctx.closePath();
+    var flameGrad = ctx.createLinearGradient(0, y + h * 0.42, 0, y + h * 0.42 + fl);
+    flameGrad.addColorStop(0, '#ffb020');
+    flameGrad.addColorStop(1, '#ff5a1f');
+    ctx.fillStyle = flameGrad;
+    ctx.fill();
+
+    // red fins
+    ctx.fillStyle = '#e5484d';
+    ctx.beginPath();
+    ctx.moveTo(x - w * 0.28, y + h * 0.1);
+    ctx.lineTo(x - w * 0.52, y + h * 0.48);
+    ctx.lineTo(x - w * 0.28, y + h * 0.44);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.28, y + h * 0.1);
+    ctx.lineTo(x + w * 0.52, y + h * 0.48);
+    ctx.lineTo(x + w * 0.28, y + h * 0.44);
+    ctx.closePath();
+    ctx.fill();
+
+    // white body
+    ctx.beginPath();
+    ctx.moveTo(x, y - h * 0.5);
+    ctx.quadraticCurveTo(x + w * 0.32, y - h * 0.18, x + w * 0.28, y + h * 0.32);
+    ctx.lineTo(x + w * 0.28, y + h * 0.42);
+    ctx.lineTo(x - w * 0.28, y + h * 0.42);
+    ctx.lineTo(x - w * 0.28, y + h * 0.32);
+    ctx.quadraticCurveTo(x - w * 0.32, y - h * 0.18, x, y - h * 0.5);
+    ctx.closePath();
+    var bodyGrad = ctx.createLinearGradient(x - w * 0.3, 0, x + w * 0.3, 0);
+    bodyGrad.addColorStop(0, '#dfe6f5');
+    bodyGrad.addColorStop(0.5, '#ffffff');
+    bodyGrad.addColorStop(1, '#c3cde6');
+    ctx.fillStyle = bodyGrad;
+    ctx.fill();
+    ctx.strokeStyle = '#8b98b8';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // blue round window
+    ctx.beginPath();
+    ctx.arc(x, y - h * 0.05, 11, 0, Math.PI * 2);
+    ctx.fillStyle = '#2f6fd6';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y - h * 0.05, 7, 0, Math.PI * 2);
+    ctx.fillStyle = '#7fd4ff';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x - 2.5, y - h * 0.05 - 2.5, 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+
+    ctx.globalAlpha = 1;
+  }
+
+  function drawHeart(x, y, size) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(size / 16, size / 16);
+    ctx.beginPath();
+    ctx.moveTo(0, 5);
+    ctx.bezierCurveTo(-11, -4, -6, -13, 0, -6);
+    ctx.bezierCurveTo(6, -13, 11, -4, 0, 5);
+    ctx.closePath();
+    ctx.fillStyle = '#ff4d6d';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawHUD() {
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 44px Arial, Helvetica, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('SCORE ' + score, 28, 62);
+
+    for (var i = 0; i < 3; i++) {
+      var hx = W - 40 - i * 52;
+      var hy = 52;
+      if (i < lives) {
+        drawHeart(hx, hy, 34);
+      } else {
+        ctx.globalAlpha = 0.25;
+        drawHeart(hx, hy, 34);
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    ctx.fillStyle = '#a8c4ff';
+    ctx.font = '700 30px Arial, Helvetica, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText('LEVEL ' + level, W - 28, 112);
+    ctx.textAlign = 'left';
+  }
+
+  function drawTitle(now) {
+    drawRocket(now);
+    ctx.textAlign = 'center';
+    ctx.shadowColor = '#ffb020';
+    ctx.shadowBlur = 34;
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = '900 ' + Math.min(120, W * 0.11) + 'px Arial, Helvetica, sans-serif';
+    ctx.fillText('STAR SNATCH', W / 2, H * 0.30);
+    ctx.shadowBlur = 0;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '600 ' + Math.min(40, W * 0.032) + 'px Arial, Helvetica, sans-serif';
+    ctx.fillText('One prompt. One rocket. Catch the stars, dodge the rocks.', W / 2, H * 0.30 + 62);
+
+    ctx.fillStyle = '#a8c4ff';
+    ctx.font = '500 ' + Math.min(32, W * 0.026) + 'px Arial, Helvetica, sans-serif';
+    ctx.fillText('Move with mouse or arrow keys  •  click or press SPACE to launch', W / 2, H * 0.30 + 116);
+
+    ctx.fillStyle = 'rgba(168, 196, 255, 0.75)';
+    ctx.font = '400 20px Arial, Helvetica, sans-serif';
+    ctx.fillText('Move with mouse or arrow keys — catch stars, dodge asteroids', W / 2, H - 24);
+    ctx.textAlign = 'left';
+  }
+
+  function drawGameOver() {
+    ctx.fillStyle = 'rgba(5, 8, 20, 0.78)';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.textAlign = 'center';
+    ctx.shadowColor = '#ff4d6d';
+    ctx.shadowBlur = 28;
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 ' + Math.min(96, W * 0.09) + 'px Arial, Helvetica, sans-serif';
+    ctx.fillText('GAME OVER', W / 2, H * 0.38);
+    ctx.shadowBlur = 0;
+
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = '700 44px Arial, Helvetica, sans-serif';
+    ctx.fillText('Final score: ' + score, W / 2, H * 0.38 + 72);
+
+    ctx.fillStyle = '#a8c4ff';
+    ctx.font = '500 30px Arial, Helvetica, sans-serif';
+    ctx.fillText('click or press SPACE to play again', W / 2, H * 0.38 + 128);
+    ctx.textAlign = 'left';
+  }
+
+  function drawSparkles() {
+    for (var i = 0; i < sparkles.length; i++) {
+      var sp = sparkles[i];
+      ctx.globalAlpha = Math.max(0, sp.life / sp.maxLife);
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, sp.r * (sp.life / sp.maxLife) + 1, 0, Math.PI * 2);
+      ctx.fill();
     }
     ctx.globalAlpha = 1;
+  }
 
-    // ground glow
-    const glow = ctx.createRadialGradient(W / 2, H - 40, 10, W / 2, H - 40, 320);
-    glow.addColorStop(0, 'rgba(90,120,255,.25)'); glow.addColorStop(1, 'rgba(90,120,255,0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, H - 260, W, 260);
-
-    if (state === 'title') {
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#ffd94a';
-      ctx.font = '900 84px system-ui, sans-serif';
-      ctx.shadowColor = '#ff9d2e'; ctx.shadowBlur = 26;
-      ctx.fillText('STAR SNATCH', W / 2, 190);
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = '#eaf0ff';
-      ctx.font = '600 26px system-ui, sans-serif';
-      ctx.fillText('One prompt. One rocket. Catch the stars, dodge the rocks.', W / 2, 245);
-      ctx.fillStyle = '#9fb4ff';
-      ctx.font = '500 22px system-ui, sans-serif';
-      ctx.fillText('Move with mouse or arrow keys  •  click or press SPACE to launch', W / 2, 300);
-      drawRocket();
+  // ---- autopilot (?auto=1) ----
+  function autopilot(dt) {
+    // dodge: find the closest asteroid that is near above the rocket
+    var threat = null;
+    var threatDist = Infinity;
+    for (var i = 0; i < rocks.length; i++) {
+      var rk = rocks[i];
+      var dy = rocket.y - rk.y;
+      if (dy > 0 && dy < 260) {
+        var d = Math.abs(rk.x - rocket.x);
+        if (d < threatDist) {
+          threatDist = d;
+          threat = rk;
+        }
+      }
+    }
+    if (threat && threatDist < 110) {
+      var dir = (rocket.x <= threat.x) ? -1 : 1;
+      rocket.x += dir * rocket.speed * dt;
+      rocket.x = Math.max(rocket.w / 2, Math.min(W - rocket.w / 2, rocket.x));
       return;
     }
 
+    // chase: steer toward the lowest falling star still above the rocket
+    // (the one the rocket can reach soonest); fall back to any star.
+    var target = null;
+    for (var j = 0; j < stars.length; j++) {
+      var st = stars[j];
+      if (st.y < rocket.y && (!target || st.y > target.y)) {
+        target = st;
+      }
+    }
+    if (!target && stars.length) target = stars[0];
+    if (target) {
+      var dx = target.x - rocket.x;
+      var step = rocket.speed * dt;
+      if (Math.abs(dx) <= step) rocket.x = target.x;
+      else rocket.x += Math.sign(dx) * step;
+      rocket.x = Math.max(rocket.w / 2, Math.min(W - rocket.w / 2, rocket.x));
+    }
+  }
+
+  // ---- update ----
+  function update(dt, now) {
+    // movement
+    if (auto) {
+      autopilot(dt);
+    } else {
+      if (keys['ArrowLeft'] || keys['a']) rocket.x -= rocket.speed * dt;
+      if (keys['ArrowRight'] || keys['d']) rocket.x += rocket.speed * dt;
+      if (mouseX !== null) {
+        var dx = mouseX - rocket.x;
+        var maxStep = rocket.speed * dt * 1.4;
+        if (Math.abs(dx) <= maxStep) rocket.x = mouseX;
+        else rocket.x += Math.sign(dx) * maxStep;
+      }
+      rocket.x = Math.max(rocket.w / 2, Math.min(W - rocket.w / 2, rocket.x));
+    }
+    rocket.y = H - 130;
+
+    // spawn rates scale with level
+    var starInterval = Math.max(0.35, 0.9 - (level - 1) * 0.07);
+    var rockInterval = Math.max(0.7, 1.7 - (level - 1) * 0.12);
+    starTimer += dt;
+    rockTimer += dt;
+    if (starTimer >= starInterval) {
+      starTimer = 0;
+      spawnStar();
+      if (level >= 3 && Math.random() < 0.4) spawnStar();
+    }
+    if (rockTimer >= rockInterval) {
+      rockTimer = 0;
+      spawnRock();
+    }
+
     // falling stars
-    for (const s of stars) {
-      ctx.save();
-      ctx.translate(s.x, s.y);
-      ctx.shadowColor = '#ffd94a'; ctx.shadowBlur = 16;
-      ctx.fillStyle = '#ffd94a';
-      drawStarShape(0, 0, s.r, s.rot);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = '#fff3b0';
-      drawStarShape(0, 0, s.r * 0.55, s.rot);
-      ctx.fill();
-      ctx.restore();
+    for (var i = stars.length - 1; i >= 0; i--) {
+      var s = stars[i];
+      s.y += s.vy * dt;
+      s.rot += s.spin * dt;
+      if (s.y > H + 40) {
+        stars.splice(i, 1);
+        continue;
+      }
+      var hitR = rocket.w * 0.55;
+      if (Math.abs(s.x - rocket.x) < hitR && Math.abs(s.y - rocket.y) < rocket.h * 0.55) {
+        stars.splice(i, 1);
+        score += starPoints();
+        starsCaught += 1;
+        levelUp();
+        for (var p = 0; p < 10; p++) {
+          sparkles.push({
+            x: s.x + rand(-14, 14),
+            y: s.y + rand(-14, 14),
+            r: rand(2, 5),
+            life: 0.45,
+            maxLife: 0.45
+          });
+        }
+      }
     }
+
     // asteroids
-    for (const r of rocks) {
-      ctx.save();
-      ctx.translate(r.x, r.y); ctx.rotate(r.rot);
-      ctx.fillStyle = '#8b8fa8';
-      ctx.beginPath();
-      r.pts.forEach(([px, py], i) => i === 0 ? ctx.moveTo(px * r.r, py * r.r) : ctx.lineTo(px * r.r, py * r.r));
-      ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#6b6f88';
-      ctx.beginPath(); ctx.arc(-r.r * 0.25, -r.r * 0.2, r.r * 0.22, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.arc(r.r * 0.3, r.r * 0.25, r.r * 0.16, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#565a73'; ctx.lineWidth = 2; ctx.stroke();
-      ctx.restore();
+    for (var j = rocks.length - 1; j >= 0; j--) {
+      var rk = rocks[j];
+      rk.y += rk.vy * dt;
+      rk.rot += rk.spin * dt;
+      if (rk.y > H + 60) {
+        rocks.splice(j, 1);
+        continue;
+      }
+      var dxr = rk.x - rocket.x;
+      var dyr = rk.y - rocket.y;
+      var dist = Math.sqrt(dxr * dxr + dyr * dyr);
+      if (dist < rk.r * 0.85 + rocket.w * 0.32 && now >= rocket.invulnerableUntil) {
+        rocks.splice(j, 1);
+        lives -= 1;
+        rocket.invulnerableUntil = now + 1500;
+        if (lives <= 0) {
+          state = 'over';
+        }
+      }
     }
-    // sparks
-    for (const p of sparks) {
-      ctx.globalAlpha = Math.max(0, p.life * 2);
-      ctx.fillStyle = p.color;
-      ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.globalAlpha = 1;
 
-    if (state !== 'over') drawRocket();
-
-    // HUD
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '800 30px system-ui, sans-serif';
-    ctx.fillText('SCORE ' + score, 24, 46);
-    ctx.textAlign = 'right';
-    for (let i = 0; i < 3; i++) {
-      ctx.fillStyle = i < lives ? '#ff5a6e' : 'rgba(255,255,255,.18)';
-      const hx = W - 34 - i * 40, hy = 34;
-      ctx.beginPath();
-      ctx.moveTo(hx, hy + 8);
-      ctx.bezierCurveTo(hx - 12, hy - 4, hx - 4, hy - 12, hx, hy - 4);
-      ctx.bezierCurveTo(hx + 4, hy - 12, hx + 12, hy - 4, hx, hy + 8);
-      ctx.fill();
-    }
-    ctx.fillStyle = '#9fb4ff';
-    ctx.font = '600 18px system-ui, sans-serif';
-    ctx.fillText('LEVEL ' + (1 + Math.floor(elapsed / 20)), W - 24, 72);
-
-    if (state === 'over') {
-      ctx.fillStyle = 'rgba(4,6,18,.62)';
-      ctx.fillRect(0, 0, W, H);
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#ff5a4e';
-      ctx.font = '900 64px system-ui, sans-serif';
-      ctx.fillText('GAME OVER', W / 2, 230);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '800 34px system-ui, sans-serif';
-      ctx.fillText('SCORE  ' + score, W / 2, 290);
-      ctx.fillStyle = '#9fb4ff';
-      ctx.font = '500 22px system-ui, sans-serif';
-      ctx.fillText('Press R or click to fly again', W / 2, 340);
-    }
-    if (flash > 0) {
-      ctx.fillStyle = `rgba(255,60,50,${flash * 0.9})`;
-      ctx.fillRect(0, 0, W, H);
+    // sparkles fade
+    for (var k = sparkles.length - 1; k >= 0; k--) {
+      sparkles[k].life -= dt;
+      if (sparkles[k].life <= 0) sparkles.splice(k, 1);
     }
   }
 
   // ---- main loop ----
-  let last = performance.now();
   function frame(now) {
-    const dt = Math.min(0.12, (now - last) / 1000);
-    last = now;
-    update(dt);
-    draw();
+    var dt = Math.min(0.05, (now - lastTime) / 1000 || 0);
+    lastTime = now;
+
+    drawBackground(now);
+
+    if (state === 'title') {
+      drawTitle(now);
+      // idle drift on the title screen so the rocket is not frozen
+      rocket.x = W / 2 + Math.sin(now / 900) * 24;
+      rocket.y = H - 130;
+    } else if (state === 'playing') {
+      update(dt, now);
+      for (var i = 0; i < stars.length; i++) drawFallingStar(stars[i]);
+      for (var j = 0; j < rocks.length; j++) drawRock(rocks[j]);
+      drawSparkles();
+      drawRocket(now);
+      drawHUD();
+    } else if (state === 'over') {
+      for (var a = 0; a < stars.length; a++) drawFallingStar(stars[a]);
+      for (var b = 0; b < rocks.length; b++) drawRock(rocks[b]);
+      drawRocket(now);
+      drawHUD();
+      drawGameOver();
+    }
+
     requestAnimationFrame(frame);
   }
-  if (AUTO) reset();
-  // tiny read-only probe hook, used to verify the game in a headless run
-  window.__starSnatch = {
-    get score() { return score; },
-    get lives() { return lives; },
-    get state() { return state; },
-    get rocketX() { return Math.round(rocket.x); },
-    get starCount() { return stars.length; },
-  };
+
+  // ---- input ----
+  window.addEventListener('mousemove', function (e) {
+    mouseX = e.clientX;
+  });
+
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === ' ') {
+      e.preventDefault();
+    }
+    keys[e.key] = true;
+    if (e.key === ' ' || e.key === 'Enter') {
+      if (state === 'title' || state === 'over') resetGame();
+    }
+  });
+
+  window.addEventListener('keyup', function (e) {
+    keys[e.key] = false;
+  });
+
+  window.addEventListener('mousedown', function () {
+    if (state === 'title' || state === 'over') resetGame();
+  });
+
+  // auto mode starts playing right away so a recording needs no click
+  if (auto) {
+    resetGame();
+  }
+
   requestAnimationFrame(frame);
 })();
