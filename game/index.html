@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>STAR SNATCH — a tiny rocket game</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #070b1d; overflow: hidden; }
+  #game { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+  #hint {
+    position: fixed; left: 0; right: 0; bottom: 10px; text-align: center;
+    color: #9fb4ff; font: 14px/1.4 system-ui, sans-serif; opacity: .8;
+    pointer-events: none; letter-spacing: .04em;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hint">Move with mouse or &larr; &rarr; keys &mdash; catch stars, dodge asteroids</div>
+<script src="game.js"></script>
+</body>
+</html>
